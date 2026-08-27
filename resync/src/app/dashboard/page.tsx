@@ -4,7 +4,11 @@ import { useState } from "react";
 import Papa from "papaparse";
 import { UploadZone } from "@/components/UploadZone";
 import { ColumnMapper } from "@/components/ColumnMapper";
+import { UpgradeModal } from "@/components/UpgradeModal";
+import { ReconciliationHistory } from "@/components/ReconciliationHistory";
 import { reconcileData, ReconciliationResult } from "@/lib/reconcile";
+import { countCsvRows } from "@/lib/csv-utils";
+import { FREE_TIER_ROW_LIMIT } from "@/lib/subscription";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
@@ -20,6 +24,8 @@ export default function DashboardPage() {
   const [fileA, setFileA] = useState<UploadedFile | null>(null);
   const [fileB, setFileB] = useState<UploadedFile | null>(null);
   const [result, setResult] = useState<ReconciliationResult | null>(null);
+  const [showUpgradeModal, setShowUpgradeModal] = useState(false);
+  const [upgradeData, setUpgradeData] = useState({ totalRows: 0, limit: FREE_TIER_ROW_LIMIT });
 
   const handleFilesReady = (a: UploadedFile, b: UploadedFile) => {
     setFileA(a);
@@ -37,46 +43,90 @@ export default function DashboardPage() {
 
     setStep("processing");
 
-    // Simulate a tiny delay for UX (so the loading spinner is visible)
-    await new Promise((resolve) => setTimeout(resolve, 800));
+    try {
+      // Count rows efficiently before full parse
+      const [rowsA, rowsB] = await Promise.all([
+        countCsvRows(fileA.file),
+        countCsvRows(fileB.file),
+      ]);
+      const totalRows = rowsA + rowsB;
 
-    // Parse FULL files in the browser
-    const parseFile = (file: File): Promise<Record<string, any>[]> => {
-      return new Promise((resolve) => {
-        Papa.parse(file, {
-          header: true,
-          skipEmptyLines: true,
-          complete: (results) => resolve(results.data as Record<string, any>[]),
-        });
+      // Check subscription limit
+      const limitRes = await fetch("/api/reconcile/check-limit", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ totalRows }),
       });
-    };
 
-    const [dataA, dataB] = await Promise.all([parseFile(fileA.file), parseFile(fileB.file)]);
+      const limitData = await limitRes.json();
 
-    // Run the engine
-    const reconciliationResult = reconcileData(
-      dataA,
-      dataB,
-      mapping.idKeyA,
-      mapping.amountKeyA,
-      mapping.idKeyB,
-      mapping.amountKeyB
-    );
+      if (!limitData.isAllowed) {
+        setUpgradeData({ totalRows, limit: limitData.limit });
+        setShowUpgradeModal(true);
+        setStep("map"); // Go back to mapping so user can try again after upgrade
+        return;
+      }
 
-    setResult(reconciliationResult);
-    setStep("results");
+      // Parse full files
+      const parseFile = (file: File): Promise<Record<string, any>[]> => {
+        return new Promise((resolve) => {
+          Papa.parse(file, {
+            header: true,
+            skipEmptyLines: true,
+            complete: (results) => resolve(results.data as Record<string, any>[]),
+          });
+        });
+      };
+
+      const [dataA, dataB] = await Promise.all([parseFile(fileA.file), parseFile(fileB.file)]);
+
+      // Run reconciliation
+      const reconciliationResult = reconcileData(
+        dataA,
+        dataB,
+        mapping.idKeyA,
+        mapping.amountKeyA,
+        mapping.idKeyB,
+        mapping.amountKeyB
+      );
+
+      setResult(reconciliationResult);
+      setStep("results");
+
+      // Save to history (fire and forget)
+      const discrepancyCount =
+        reconciliationResult.summary.mismatched +
+        reconciliationResult.summary.missingInB +
+        reconciliationResult.summary.missingInA;
+
+      fetch("/api/reconcile/save", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          fileNameA: fileA.file.name,
+          fileNameB: fileB.file.name,
+          totalRows,
+          discrepancies: discrepancyCount,
+        }),
+      }).catch((err) => console.error("Failed to save history:", err));
+    } catch (error) {
+      console.error("Reconciliation error:", error);
+      alert("An error occurred during reconciliation. Please try again.");
+      setStep("map");
+    }
   };
 
   const handleExportCSV = () => {
     if (!result) return;
-    const csvData = result.results.map((row) => ({
+    const discrepancies = result.results.filter((r) => r.status !== "MATCHED");
+    const csvData = discrepancies.map((row) => ({
       ID: row.id,
       Status: row.status,
       "Amount (File A)": row.amountA,
       "Amount (File B)": row.amountB,
       Difference: row.diff,
     }));
-    
+
     const csv = Papa.unparse(csvData);
     const blob = new Blob([csv], { type: "text/csv;charset=utf-8;" });
     const url = URL.createObjectURL(blob);
@@ -103,7 +153,12 @@ export default function DashboardPage() {
           )}
         </div>
 
-        {step === "upload" && <UploadZone onFilesReady={handleFilesReady} />}
+        {step === "upload" && (
+          <>
+            <UploadZone onFilesReady={handleFilesReady} />
+            <ReconciliationHistory />
+          </>
+        )}
 
         {step === "map" && fileA && fileB && (
           <ColumnMapper
@@ -126,7 +181,6 @@ export default function DashboardPage() {
 
         {step === "results" && result && (
           <div className="space-y-6">
-            {/* Summary Cards */}
             <div className="grid gap-4 md:grid-cols-4">
               <Card>
                 <CardHeader className="pb-2"><CardTitle className="text-sm font-medium text-muted-foreground">Total Processed</CardTitle></CardHeader>
@@ -146,7 +200,6 @@ export default function DashboardPage() {
               </Card>
             </div>
 
-            {/* Results Table */}
             <Card>
               <CardHeader className="flex flex-row items-center justify-between">
                 <CardTitle>Reconciliation Details</CardTitle>
@@ -202,6 +255,13 @@ export default function DashboardPage() {
           </div>
         )}
       </div>
+
+      <UpgradeModal
+        open={showUpgradeModal}
+        onOpenChange={setShowUpgradeModal}
+        totalRows={upgradeData.totalRows}
+        limit={upgradeData.limit}
+      />
     </div>
   );
 }
