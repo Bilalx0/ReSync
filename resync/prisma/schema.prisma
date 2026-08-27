@@ -31,8 +31,12 @@ model Reconciliation {
   fileNameB     String
   totalRows     Int
   discrepancies Int
+  status        String   @default("completed") // <-- ADDED THIS LINE
   createdAt     DateTime @default(now())
   user          User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+  @@index([createdAt])
 }
 
 model Account {

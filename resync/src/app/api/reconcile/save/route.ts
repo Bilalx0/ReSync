@@ -14,16 +14,23 @@ const saveSchema = z.object({
 
 export async function POST(req: NextRequest) {
   try {
+    console.log("[Save API] Starting save request");
+    
     const session = await auth();
+    console.log("[Save API] Session:", session ? "Found" : "Not found");
 
     if (!session?.user?.id) {
+      console.error("[Save API] No user ID in session");
       return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
     }
 
     const body = await req.json();
+    console.log("[Save API] Request body:", body);
+    
     const validated = saveSchema.safeParse(body);
 
     if (!validated.success) {
+      console.error("[Save API] Validation failed:", validated.error.flatten());
       return NextResponse.json(
         { error: "Invalid data", details: validated.error.flatten() },
         { status: 400 }
@@ -32,6 +39,8 @@ export async function POST(req: NextRequest) {
 
     const { fileNameA, fileNameB, totalRows, discrepancies } = validated.data;
 
+    console.log("[Save API] Creating reconciliation record...");
+    
     const reconciliation = await prisma.reconciliation.create({
       data: {
         userId: session.user.id,
@@ -43,11 +52,13 @@ export async function POST(req: NextRequest) {
       },
     });
 
+    console.log("[Save API] Successfully saved:", reconciliation.id);
+    
     return NextResponse.json({ success: true, reconciliation }, { status: 201 });
   } catch (error) {
-    console.error("Error saving reconciliation:", error);
+    console.error("[Save API] Error:", error);
     return NextResponse.json(
-      { error: "Failed to save reconciliation" },
+      { error: "Failed to save reconciliation", details: error instanceof Error ? error.message : "Unknown error" },
       { status: 500 }
     );
   }

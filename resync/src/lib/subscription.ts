@@ -3,7 +3,8 @@ import { PrismaClient } from "@prisma/client";
 
 const prisma = new PrismaClient();
 
-export const FREE_TIER_ROW_LIMIT = 100;
+// Set very high for testing phase - change back to 100 when monetizing
+export const FREE_TIER_ROW_LIMIT = 10000;
 
 export interface SubscriptionCheck {
   isPro: boolean;
